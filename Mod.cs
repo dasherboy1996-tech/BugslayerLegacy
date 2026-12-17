@@ -60,19 +60,20 @@ public abstract class ShilaGift:CustomRelicModel {
 [Pool(typeof(EventRelicPool))]
 public sealed class BugSpray:ShilaGift {
  protected override string TitleZh=>"杀虫剂";
- protected override string Detail=>"为牌组中未附魔的基础打击附魔。它们攻击所有敌人，打出后消耗。";
+ protected override string Detail=>"获得时，为牌组中所有可附魔的打击牌附加2层锋利。基础打击还会攻击所有敌人，并获得消耗。";
  protected override string IconBaseName=>"snecko_skull";
  public override Task AfterObtained(){
-  foreach(var c in Owner.Deck.Cards.Where(x=>x.Rarity==CardRarity.Basic&&x.Tags.Contains(CardTag.Strike)&&x.Enchantment==null&&ModelDb.Enchantment<SprayCoating>().CanEnchant(x)).ToArray())
-    CardCmd.Enchant<SprayCoating>(c,1);
+  foreach(var c in Owner.Deck.Cards.Where(x=>x.Tags.Contains(CardTag.Strike)&&x.Enchantment==null&&ModelDb.Enchantment<SprayCoating>().CanEnchant(x)).ToArray())
+    if(c.Rarity==CardRarity.Basic)CardCmd.Enchant<SprayCoating>(c,2);else if(ModelDb.Enchantment<Sharp>().CanEnchant(c))CardCmd.Enchant<Sharp>(c,2);
   return Task.CompletedTask;
  }
 }
 public sealed class SprayCoating:CustomEnchantmentModel,ILocalizationProvider {
  public string LocTable=>"enchantments";
- public List<(string,string)> Localization=>new(){("title","杀虫剂"),("description","攻击所有敌人。消耗。")};
+ public List<(string,string)> Localization=>new(){("title","杀虫剂"),("description","锋利 2。攻击所有敌人。消耗。")};
  protected override string CustomIconPath=>ModelDb.Enchantment<Sharp>().IconPath;
  public override bool CanEnchantCardType(CardType t)=>t==CardType.Attack;
+ public override decimal EnchantDamageAdditive(decimal damage,ValueProp props)=>props.IsPoweredAttack()?Amount:0m;
  protected override void OnEnchant()=>Card.AddKeyword(CardKeyword.Exhaust);
 }
 [HarmonyPatch(typeof(AttackCommand),nameof(AttackCommand.Targeting),new Type[]{typeof(Creature)})]
@@ -85,14 +86,74 @@ static class SprayTargets {
 [Pool(typeof(EventRelicPool))]
 public sealed class SignalDevice:ShilaGift {
  protected override string TitleZh=>"呼救装置";
- protected override string Detail=>"将2张带有消耗的呼救加入牌组。每张花费3点能量，召来25点生命的希拉。再次呼救时她回满生命并再次出击。";
+ protected override string Detail=>"将2张带有消耗的先古牌「呼救」加入牌组。每张花费3点能量，召来25点生命的希拉。再次呼救时她回满生命并再次出击。";
  protected override string IconBaseName=>"anchor";
  public override Task AfterCombatEnd(CombatRoom room)=>ShilaStage.Depart(Owner);
  public override async Task AfterObtained(){await Give<CallShila>();await Give<CallShila>();}
 }
+[HarmonyPatch(typeof(MegaCrit.Sts2.Core.Nodes.Cards.NCard),"UpdatePortrait")]
+static class RescueFoil {
+ static Godot.ShaderMaterial light;
+ static Godot.ShaderMaterial Light(){
+  if(light!=null&&Godot.GodotObject.IsInstanceValid(light))return light;
+  var shader=new Godot.Shader { Code=@"shader_type canvas_item;
+varying vec4 tint;
+void vertex(){tint=COLOR;}
+void fragment(){
+ vec2 p=UV;
+ float y=p.y*1.40-0.40*smoothstep(0.0,1.0,max(0.0,p.y-0.48)/0.52);
+ vec2 q=vec2((p.x-0.5)*0.75+0.5,y);
+ vec4 base=texture(TEXTURE,q);
+ float gold=smoothstep(0.09,0.35,base.r-base.b)*smoothstep(0.48,0.9,base.r);
+ float wave=fract(TIME*0.20)*1.95-0.45;
+ float sweep=1.0-smoothstep(0.0,0.115,abs(p.y+0.32*(p.x-0.5)-wave));
+ float halo=max(0.0,1.0-length((p-vec2(0.56,0.03))*vec2(2.7,3.6)));
+ float edge=smoothstep(0.26,0.48,abs(p.x-0.5));
+ float glint=gold*(0.045+0.38*sweep)+halo*(0.09+0.055*sin(TIME*2.1))+edge*gold*(0.07+0.07*sin(TIME*3.0-p.y*20.0));
+ vec3 rgb=base.rgb+vec3(1.0,0.68,0.23)*glint;
+
+ rgb=mix(rgb,vec3(0.045,0.038,0.065),smoothstep(0.51,0.86,p.y)*0.59);
+ vec2 delta=abs((p-vec2(0.5))*vec2(1.0,1.42))-vec2(0.438,0.648);
+ float inset=0.062-length(max(delta,vec2(0.0)))-min(max(delta.x,delta.y),0.0);
+ float d=abs(inset-0.006);
+ float rim=(0.33*exp(-d*155.0)+0.16*exp(-d*34.0))*(0.92+0.08*sin(TIME*1.8));
+ rgb+=vec3(0.31,1.0,0.58)*rim;
+ COLOR=vec4(rgb,base.a)*tint;
+}" };
+  return light=new Godot.ShaderMaterial{Shader=shader};
+ }
+ static void Postfix(MegaCrit.Sts2.Core.Nodes.Cards.NCard __instance,Godot.TextureRect ____ancientPortrait,Godot.TextureRect ____ancientBorder,Godot.TextureRect ____ancientBorderGlassOverlay,Godot.TextureRect ____ancientTextBg){
+  var art=____ancientPortrait;
+  if(art==null)return;
+  if(__instance.Model is CallShila){
+   if(!art.HasMeta("shila_active")){
+    if(art.Material!=null)art.SetMeta("shila_prev",art.Material);
+    art.SetMeta("shila_active",true);
+   }
+   var bg=____ancientTextBg;
+   if(bg!=null){
+    if(!bg.HasMeta("shila_bg"))bg.SetMeta("shila_bg",bg.SelfModulate);
+    var color=bg.GetMeta("shila_bg").AsColor();
+    color.A*=0.67f;
+    bg.SelfModulate=color;
+   }
+   art.Material=Light();
+   if(____ancientBorder!=null)____ancientBorder.Visible=false; if(____ancientBorderGlassOverlay!=null)____ancientBorderGlassOverlay.Visible=false;
+  }else if(art.HasMeta("shila_active")){
+   art.Material=art.HasMeta("shila_prev")?art.GetMeta("shila_prev").AsGodotObject() as Godot.Material:null;
+   if(____ancientTextBg!=null&&____ancientTextBg.HasMeta("shila_bg")){
+    ____ancientTextBg.SelfModulate=____ancientTextBg.GetMeta("shila_bg").AsColor();
+    ____ancientTextBg.RemoveMeta("shila_bg");
+   }
+   art.RemoveMeta("shila_active");
+   if(art.HasMeta("shila_prev"))art.RemoveMeta("shila_prev");
+   if(____ancientBorder!=null)____ancientBorder.Visible=__instance.Model?.Rarity==CardRarity.Ancient; if(____ancientBorderGlassOverlay!=null)____ancientBorderGlassOverlay.Visible=__instance.Model?.Rarity==CardRarity.Ancient;
+  }
+ }
+}
 [Pool(typeof(EventCardPool))]
 public sealed class CallShila:CustomCardModel {
- public CallShila():base(3,CardType.Skill,CardRarity.Event,TargetType.Self){}
+ public CallShila():base(3,CardType.Skill,CardRarity.Ancient,TargetType.Self){}
  public override IEnumerable<CardKeyword> CanonicalKeywords=>new[]{CardKeyword.Exhaust};
  static Godot.Texture2D sky;
  public override Godot.Texture2D CustomPortrait {
@@ -332,7 +393,7 @@ static class ShilaStage {
 [Pool(typeof(EventRelicPool))]
 public sealed class MeatBook:ShilaGift {
  protected override string TitleZh=>"虫肉处理指南";
- protected override string Detail=>"获得10点生命上限。虫战胜利后，普通战恢复10点生命，强敌战获得5点生命上限，精英战获得10点生命上限。";
+ protected override string Detail=>"获得10点生命上限。虫战胜利后，普通战恢复10点生命，强敌战获得5点生命上限，精英战获得8点生命上限。";
  protected override string IconBaseName=>"meat_on_the_bone";
  public override Task AfterObtained()=>CreatureCmd.GainMaxHp(Owner.Creature,10);
  bool bug;
@@ -340,7 +401,7 @@ public sealed class MeatBook:ShilaGift {
  public override async Task AfterCombatVictory(CombatRoom room){
   if(!bug||room.RoomType is not (RoomType.Elite or RoomType.Monster))return;
   bug=false;Flash();
-  if(room.RoomType==RoomType.Elite)await CreatureCmd.GainMaxHp(Owner.Creature,10);
+  if(room.RoomType==RoomType.Elite)await CreatureCmd.GainMaxHp(Owner.Creature,8);
   else if(!room.Encounter.IsWeak)await CreatureCmd.GainMaxHp(Owner.Creature,5);
   else await CreatureCmd.Heal(Owner.Creature,10,true);
  }
@@ -348,12 +409,16 @@ public sealed class MeatBook:ShilaGift {
 [Pool(typeof(EventRelicPool))]
 public sealed class GearCare:ShilaGift {
  protected override string TitleZh=>"武器处理";
- protected override string Detail=>"获得升级后的压扁和消杀。随机为4张可附魔的攻击牌附加1层锋利。";
+ protected override string Detail=>"获得升级后的压扁和消杀。选择牌组中的3张攻击牌，各附加2层锋利。";
  protected override string IconBaseName=>"whetstone";
  public override async Task AfterObtained(){
   await Give<Squash>(true);await Give<Exterminate>(true);
   var pool=Owner.Deck.Cards.Where(c=>c.Type==CardType.Attack&&c.Enchantment==null&&ModelDb.Enchantment<Sharp>().CanEnchant(c)).ToList();
-  for(int n=0;n<4&&pool.Count>0;n++){var c=Owner.PlayerRng.Rewards.NextItem(pool);pool.Remove(c);CardCmd.Enchant<Sharp>(c,1);}
+  int n=Math.Min(3,pool.Count);
+  if(n>0){
+   var picks=await CardSelectCmd.FromDeckForEnchantment(pool,ModelDb.Enchantment<Sharp>(),2,new CardSelectorPrefs(CardSelectorPrefs.EnchantSelectionPrompt,n));
+   foreach(var card in picks.ToList())CardCmd.Enchant<Sharp>(card,2);
+  }
  }
 }
 
@@ -362,7 +427,7 @@ public static class Entry {
  public static string FileAt(string name)=>Path.Combine(Path.GetDirectoryName(typeof(Entry).Assembly.Location),name);
  public static void Init(){
   new Harmony("bugslayer.legacy").PatchAll(typeof(Entry).Assembly);
-  Godot.GD.Print("[BugslayerLegacy] 0.9.5 BaseLib="+RitsuModManager.IsModLoaded("BaseLib",null));
+  Godot.GD.Print("[BugslayerLegacy] 0.10.2 BaseLib="+RitsuModManager.IsModLoaded("BaseLib",null));
  }
 }
 [HarmonyPatch(typeof(RunManager),nameof(RunManager.GenerateRooms))]
@@ -622,11 +687,16 @@ static class TestButton {
 }
 [Pool(typeof(EventRelicPool))]
 public sealed class SwarmCore:CustomRelicModel {
- public const string Text="每回合额外获得1点能量。每次洗牌时向抽牌堆加入2张黏液。";
+ public const string Text="每回合开始时，获得1点额外能量，并将1张黏液洗入抽牌堆。每当你洗牌时，再将2张黏液洗入抽牌堆。";
  public override RelicRarity Rarity=>RelicRarity.Ancient;
  protected override string IconBaseName=>"pollinous_core";
  public override List<(string,string)> Localization=>new RelicLoc("虫群核心",Text,"它还在跳。",Array.Empty<(string,string)>());
- public override Task AfterEnergyReset(Player p)=>p==Owner?PlayerCmd.GainEnergy(1,p):Task.CompletedTask;
+ public override async Task AfterEnergyReset(Player p){
+  if(p!=Owner)return;
+  await PlayerCmd.GainEnergy(1,p);
+  var state=p.Creature.CombatState;
+  if(state!=null)await CardPileCmd.AddGeneratedCardToCombat(state.CreateCard<Slimed>(p),PileType.Draw,p,CardPilePosition.Random);
+ }
  public override async Task AfterShuffle(PlayerChoiceContext ctx,Player p){
   if(p!=Owner)return;
   var state=p.Creature.CombatState;
@@ -635,27 +705,27 @@ public sealed class SwarmCore:CustomRelicModel {
 }
 [Pool(typeof(EventRelicPool))]
 public sealed class DeepClean:CustomRelicModel {
- public const string Text="获得时，选择移除2张牌，再随机升级2张可升级的牌。";
+ public const string Text="获得时，从牌组中移除1张牌，然后选择2张牌升级。";
  public override RelicRarity Rarity=>RelicRarity.Ancient;
  protected override string IconBaseName=>"whetstone";
  public override bool HasUponPickupEffect=>true;
  public override List<(string,string)> Localization=>new RelicLoc("高级消杀",Text,"先去掉累赘，再磨亮锋刃。",Array.Empty<(string,string)>());
  public override async Task AfterObtained(){
-  int count=Math.Min(2,Owner.Deck.Cards.Count(c=>c.IsRemovable));
+  int count=Math.Min(1,Owner.Deck.Cards.Count(c=>c.IsRemovable));
   if(count>0){
    var chosen=await CardSelectCmd.FromDeckForRemoval(Owner,new CardSelectorPrefs(CardSelectorPrefs.RemoveSelectionPrompt,count),null);
    await CardPileCmd.RemoveFromDeck(chosen.ToList(),true);
   }
-  var pool=Owner.Deck.Cards.Where(c=>c.IsUpgradable).ToList();
-  for(int i=0;i<2&&pool.Count>0;i++){
-   var card=Owner.PlayerRng.Rewards.NextItem(pool);
-   pool.Remove(card);CardCmd.Upgrade(card,CardPreviewStyle.EventLayout);
+  int n=Math.Min(2,Owner.Deck.Cards.Count(c=>c.IsUpgradable));
+  if(n>0){
+   var picks=await CardSelectCmd.FromDeckForUpgrade(Owner,new CardSelectorPrefs(CardSelectorPrefs.UpgradeSelectionPrompt,n));
+   foreach(var card in picks.ToList())CardCmd.Upgrade(card,CardPreviewStyle.EventLayout);
   }
  }
 }
 [Pool(typeof(EventRelicPool))]
 public sealed class HuntersLegacy:CustomRelicModel {
- public const string Text="地图标记虫类。虫战开场给予敌人1层虚弱和易伤。击败悬赏目标可获战利品。";
+ public const string Text="在地图上标记虫类战斗。此类战斗开始时，给予所有敌人1层虚弱和1层易伤。击败特定虫类可获得战利品。";
  public override RelicRarity Rarity=>RelicRarity.Ancient;
  protected override string IconBaseName=>"snecko_skull";
  public override List<(string,string)> Localization=>new RelicLoc("杀手传承",Text,"皮革上密密麻麻地刻着虫群的弱点。",Array.Empty<(string,string)>());
@@ -668,7 +738,7 @@ public sealed class HuntersLegacy:CustomRelicModel {
  }
  public override bool TryModifyRewards(Player player,List<Reward> rewards,AbstractRoom room){
   if(player!=Owner||room is not CombatRoom fight||fight.RoomType is not (RoomType.Elite or RoomType.Monster))return false;
-  var prize=Hunt.Prize(fight.Encounter);
+  var prize=Hunt.Prize(fight.Encounter);if(prize=="千足之节"&&player.RunState.Players.Count>1)prize="千足之核";
   if(prize==null)return false;
   if(prize=="安父之息"){
    if(rewards.OfType<PotionReward>().Any(x=>x.Potion is HardShell))return false;
@@ -676,7 +746,7 @@ public sealed class HuntersLegacy:CustomRelicModel {
   }
   RelicModel relic=prize switch{
    "蟑螂皮囊"=>ModelDb.Relic<RoachSkin>(),"地下甲壳"=>ModelDb.Relic<BurrowShell>(),"赃物袋"=>ModelDb.Relic<LootPouch>(),
-   "蜂群印记"=>ModelDb.Relic<SwarmSigil>(),"千足之节"=>ModelDb.Relic<DormantCore>(),"微光之茧"=>ModelDb.Relic<GlimmerCocoon>(),"猎杀本能"=>ModelDb.Relic<KillerInstinct>(),_=>null};
+   "蜂群印记"=>ModelDb.Relic<SwarmSigil>(),"千足之核"=>ModelDb.Relic<MillipedeHeart>(),"千足之节"=>ModelDb.Relic<DormantCore>(),"微光之茧"=>ModelDb.Relic<GlimmerCocoon>(),"猎杀本能"=>ModelDb.Relic<KillerInstinct>(),_=>null};
   if(relic==null||player.Relics.Any(x=>x.Id==relic.Id)||rewards.OfType<RelicReward>().Any(x=>x.Relic?.Id==relic.Id))return false;
   var gift=new RelicReward(relic.ToMutable(),player);
   int slot=fight.RoomType==RoomType.Elite?rewards.FindIndex(x=>x is RelicReward):-1;
@@ -727,16 +797,24 @@ public sealed class LootPouch:TrophyRelic {
 [Pool(typeof(EventRelicPool))]
 public sealed class SwarmSigil:TrophyRelic {
  protected override string NameZh=>"蜂群印记";
- protected override string Effect=>"你每对敌人造成一次未格挡伤害，该敌人在本回合失去1点力量。";
+ protected override string Effect=>"每当你受到未被格挡的攻击伤害时，攻击者失去1点力量，持续至战斗结束。";
  protected override string IconBaseName=>"toxic_egg";
  public static IEnumerable<Creature> Hits(Creature owner,Creature attacker,IEnumerable<List<DamageResult>> hits){
   if(owner==null||owner!=attacker)yield break;
   foreach(var group in hits)foreach(var hit in group)if(hit.Receiver!=null)yield return hit.Receiver;
  }
- public override async Task AfterDamageGiven(PlayerChoiceContext ctx,Creature dealer,DamageResult result,ValueProp props,Creature target,CardModel source){
-  if(dealer!=Owner.Creature||target==null||!target.IsEnemy||!target.IsAlive||result.UnblockedDamage<=0)return;
-  Flash();await PowerCmd.Apply<DarkShacklesPower>(ctx,target,1,Owner.Creature,null,false);
+ public override async Task AfterDamageReceived(PlayerChoiceContext ctx,Creature target,DamageResult result,ValueProp props,Creature dealer,CardModel source){
+  if(target!=Owner.Creature||dealer?.IsEnemy!=true||!dealer.IsAlive||result.UnblockedDamage<=0||!props.IsPoweredAttack())return;
+  Flash();
+  await PowerCmd.Apply<StrengthPower>(ctx,dealer,-1,Owner.Creature,null,false);
  }
+}
+public sealed class EchoReplay:CustomEnchantmentModel,ILocalizationProvider {
+ public string LocTable=>"enchantments";
+ public List<(string,string)> Localization=>new(){("title","重放"),("description","每当你打出这张牌时，额外打出1次。")};
+ protected override string CustomIconPath=>ModelDb.Enchantment<Glam>().IconPath;
+ public override bool CanEnchantCardType(CardType t)=>t is CardType.Attack or CardType.Skill or CardType.Power;
+ public override int EnchantPlayCount(int count)=>count+1;
 }
 [Pool(typeof(EventRelicPool))]
 public sealed class GlimmerCocoon:TrophyRelic {
@@ -744,15 +822,15 @@ public sealed class GlimmerCocoon:TrophyRelic {
  protected override string Effect=>"每场战斗开始时，随机为1张可附魔的牌附加重放，持续本场战斗。";
  protected override string IconBaseName=>"frozen_egg";
  public override Task BeforeCombatStartLate(){
-  var cards=Owner.PlayerCombatState.AllCards.Where(c=>c.Enchantment==null&&ModelDb.Enchantment<Spiral>().CanEnchant(c)).ToList();
-  if(cards.Count>0){CardCmd.Enchant<Spiral>(Owner.RunState.Rng.CombatCardSelection.NextItem(cards),1);Flash();}
+  var cards=Owner.PlayerCombatState.AllCards.Where(c=>c.Enchantment==null&&ModelDb.Enchantment<EchoReplay>().CanEnchant(c)).ToList();
+  if(cards.Count>0){CardCmd.Enchant<EchoReplay>(Owner.RunState.Rng.CombatCardSelection.NextItem(cards),1);Flash();}
   return Task.CompletedTask;
  }
 }
 [Pool(typeof(EventRelicPool))]
 public sealed class KillerInstinct:TrophyRelic {
  protected override string NameZh=>"猎杀本能";
- protected override string Effect=>"每打出10张牌，在本场战斗获得1点力量、1点敏捷。计数跨战斗保留。";
+ protected override string Effect=>"每打出10张牌，获得1点力量和1点敏捷，持续至战斗结束。";
  protected override string IconBaseName=>"vajra";
  [SavedProperty] public int ProgressCount{get;set;}
  public override bool ShowCounter=>true;
@@ -769,7 +847,7 @@ public sealed class KillerInstinct:TrophyRelic {
 [Pool(typeof(EventRelicPool))]
 public sealed class DormantCore:TrophyRelic {
  protected override string NameZh=>"千足之节";
- protected override string Effect=>"仅一次，战斗中受到致命伤害时进入沉眠，免疫生命损失。跳过下一回合，再下一回合醒来并恢复最大生命的50%。";
+ protected override string Effect=>"仅一次，战斗中受到致命伤害时进入沉眠，免疫生命损失。沉眠期间只能打出技能牌。再过1个完整回合后醒来，恢复最大生命值的50%。";
  protected override string IconBaseName=>"cracked_core";
  [SavedProperty] public bool Spent{get;set;}
  int sleep;
@@ -780,13 +858,53 @@ public sealed class DormantCore:TrophyRelic {
   Spent=true;sleep=2;Flash();await CreatureCmd.SetCurrentHp(c,1);
  }
  public override decimal ModifyHpLostAfterOstyLate(Creature c,decimal loss,ValueProp props,Creature dealer,CardModel source)=>sleep>0&&c==Owner.Creature?0:loss;
- public override bool ShouldPlay(CardModel c,AutoPlayType type)=>sleep==0||c.Owner!=Owner;
+ public override bool ShouldPlay(CardModel c,AutoPlayType type)=>sleep==0||c.Owner!=Owner||c.Type==CardType.Skill;
  async Task Wake(){sleep=0;await CreatureCmd.Heal(Owner.Creature,Math.Ceiling(Owner.Creature.MaxHp*.5m),true);}
  public override async Task AfterPlayerTurnStartLate(PlayerChoiceContext ctx,Player p){
   if(p!=Owner||sleep==0)return;
-  if(sleep==1)await Wake();else {sleep=1;PlayerCmd.EndTurn(p,false,null);}
+  if(sleep==1)await Wake();else sleep=1;
  }
  public override async Task AfterCombatVictory(CombatRoom room){if(sleep>0)await Wake();}
+}
+[Pool(typeof(EventRelicPool))]
+public sealed class MillipedeHeart:TrophyRelic {
+ protected override string NameZh=>"千足之核";
+ protected override string Effect=>"每场战斗限1次。死亡时，若仍有队友存活，跳过下个回合，然后以最大生命值的30%复活。";
+ protected override string IconBaseName=>"cracked_core";
+ ICombatState usedIn;
+ int due;
+ public override Task BeforeCombatStart(){usedIn=null;due=0;return Task.CompletedTask;}
+ static bool Ally(ICombatState state,Player p)=>state.Players.Any(x=>x!=p&&x.Creature.IsAlive);
+ internal bool Arm(Player p){
+  var state=p.Creature.CombatState;
+  if(state==null||!p.Creature.IsDead||!Ally(state,p))return false;
+  if(usedIn==state)return due>0;
+  usedIn=state;due=state.RoundNumber+2;Flash();return true;
+ }
+ internal async Task Revive(ICombatState state,Player p){
+  if(usedIn!=state||due==0)return;
+  if(!p.Creature.IsDead){due=0;return;}
+  if(state.RoundNumber<due)return;
+  due=0;
+  if(Ally(state,p)){await CreatureCmd.Heal(p.Creature,Math.Ceiling(p.Creature.MaxHp*.30m),true);Flash();}
+ }
+}
+[HarmonyPatch(typeof(CombatManager),"RemoveDeadPlayerCardsFromCombat")]
+static class HeartKeepDeck {
+ static bool Prefix(Player __1,ref Task __result){
+  if(__1.RunState.Players.Count<=1||__1.GetRelic<MillipedeHeart>()?.Arm(__1)!=true)return true;
+  __result=Task.CompletedTask;return false;
+ }
+}
+[HarmonyPatch(typeof(MegaCrit.Sts2.Core.Hooks.Hook),"BeforeSideTurnStart")]
+static class HeartReturn {
+ static void Postfix(ICombatState __0,CombatSide __1,ref Task __result){
+  if(__1==CombatSide.Player&&__0.Players.Count>1)__result=Check(__result,__0);
+ }
+ static async Task Check(Task prior,ICombatState state){
+  await prior;
+  foreach(var p in state.Players)if(p.GetRelic<MillipedeHeart>() is MillipedeHeart heart)await heart.Revive(state,p);
+ }
 }
 [Pool(typeof(EventPotionPool))]
 public sealed class HardShell:CustomPotionModel {
@@ -796,11 +914,11 @@ public sealed class HardShell:CustomPotionModel {
  public override string CustomPackedImagePath=>"res://images/atlases/potion_atlas.sprites/block_potion.tres";
  public override string CustomPackedOutlinePath=>"res://images/atlases/potion_outline_atlas.sprites/block_potion.tres";
  public override string CustomLargeImagePath=>"res://images/potions/large/block_potion.png";
- public const string Text="获得16点格挡。到下回合开始前，攻击被你完全格挡的敌人眩晕1回合。首领免疫。";
+ public const string Text="获得16点格挡。若在第1回合使用，本回合每当你完全格挡一次攻击，使攻击者眩晕1回合。首领战中无法触发眩晕。";
  public override List<(string,string)> Localization=>new PotionLoc("安父之息",Text,Array.Empty<(string,string)>());
  protected override async Task OnUse(PlayerChoiceContext ctx,Creature target){
   await CreatureCmd.GainBlock(Owner.Creature,16m,ValueProp.Unpowered,null,false);
-  await PowerCmd.Apply<ShellGuardPower>(ctx,Owner.Creature,1,Owner.Creature,null,false);
+  if(Owner.PlayerCombatState.TurnNumber==1)await PowerCmd.Apply<ShellGuardPower>(ctx,Owner.Creature,1,Owner.Creature,null,false);
  }
 }
 public sealed class ShellGuardPower:CustomPowerModel {
@@ -1212,7 +1330,7 @@ static class RelicLab {
  internal static readonly bool Installed=File.Exists(Entry.FileAt("relic-lab.flag"));
  internal static bool Busy;
  internal static readonly string[] Names={"虫群核心","高级消杀","杀虫剂","呼救装置","虫肉处理指南","杀手传承","武器处理","地下甲壳","蟑螂皮囊","赃物袋","千足之节","蜂群印记","微光之茧","猎杀本能","安父之息"};
- internal static readonly string[] Tips={"回合能量 +1，每次洗牌加入2张黏液","自选删2张，再随机升级2张。无法撤销","基础打击变群攻并消耗","加入2张呼救。消耗，3费，25生命，在场时再呼救回满生命并再攻击一次","立即增加10点生命上限，虫战按难度结算","地图标记、虫战减益及掉落","压扁+、消杀+，最多4张攻击牌获得锋利","前三回合保留格挡，受伤加2张眩晕","首个超过9点的敌方伤害限制为9","接下来2场胜利各得25金币","一次性免死，休眠一回合，醒来恢复50%","造成未格挡伤害时使敌人本回合失去1力量","每战随机为1张可附魔的牌附加重放","每出10张牌，本场力量和敏捷各+1","药水。16格挡，完全格挡后眩晕，首领房除外"};
+ internal static readonly string[] Tips={"回合开始获得1能量并加入1张黏液，洗牌再加入2张","移除1张，再选择2张升级。无法撤销","打击获得锋利2，基础打击群攻并消耗","加入2张呼救。消耗，3费，25生命，在场时再呼救回满生命并再攻击一次","生命上限增加10点。普通虫战回复10点生命，强敌和精英分别增加5和8点生命上限","地图标记、虫战减益及掉落","压扁+、消杀+，选择3张攻击牌获得锋利2","前三回合保留格挡，受伤加2张眩晕","首个超过9点的敌方伤害限制为9","接下来2场胜利各得25金币","一次性免死，沉眠时只能打出技能牌，醒来恢复50%","每次受到未格挡攻击，攻击者本场战斗失去1点力量","每战随机为1张可附魔的牌附加重放","每出10张牌，本场力量和敏捷各+1","药水。16格挡，仅第1回合完全格挡后眩晕，首领房除外"};
  internal static RelicModel Model(int i)=>i switch{
   0=>ModelDb.Relic<SwarmCore>(),1=>ModelDb.Relic<DeepClean>(),2=>ModelDb.Relic<BugSpray>(),3=>ModelDb.Relic<SignalDevice>(),
   4=>ModelDb.Relic<MeatBook>(),5=>ModelDb.Relic<HuntersLegacy>(),6=>ModelDb.Relic<GearCare>(),7=>ModelDb.Relic<BurrowShell>(),
@@ -1310,3 +1428,4 @@ static class RelicLab {
   confirm.Pressed+=()=>Do(selected);
  }
 }
+
